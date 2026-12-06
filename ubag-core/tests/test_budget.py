@@ -50,23 +50,23 @@ def test_engine_allows_reviews_then_blocks():
     ctx = legacy_context("agent-1")
     scope = coerce_context(ctx).breaker_key
 
-    d1 = eng.decide(ctx, "act", {"_cost": 5})
+    d1 = eng.decide(ctx, "act", {}, metered_cost=5)
     assert d1.decision == ALLOW
     b.charge(scope, 5)
 
-    d2 = eng.decide(ctx, "act", {"_cost": 4})            # projected 9 >= 8
+    d2 = eng.decide(ctx, "act", {}, metered_cost=4)            # projected 9 >= 8
     assert d2.decision == REVIEW
     assert "spend budget" in d2.reason
     b.charge(scope, 4)
 
-    d3 = eng.decide(ctx, "act", {"_cost": 5})            # projected 14 > 10
+    d3 = eng.decide(ctx, "act", {}, metered_cost=5)            # projected 14 > 10
     assert d3.decision == BLOCK
     assert "allowance" in d3.reason
 
 
 def test_engine_without_budget_is_unaffected():
     eng = GatewayEngine(Registry(default_allow=True))    # no budget
-    d = eng.decide(legacy_context("a"), "act", {"_cost": 10_000})
+    d = eng.decide(legacy_context("a"), "act", {}, metered_cost=10_000)
     assert d.decision == ALLOW
 
 
@@ -80,8 +80,27 @@ def test_cost_falls_back_to_tool_unit_cost():
     eng = GatewayEngine(reg, budget=b,
                         breaker=CircuitBreaker(soft_budget=1e9, hard_budget=1e9))
     ctx = legacy_context("a"); scope = coerce_context(ctx).breaker_key
-    # no _cost arg -> uses the tool's declared unit cost (6); 6 <= 10 allowed
+    # no metered cost -> uses the tool's declared unit cost (6); 6 <= 10 allowed
     assert eng.decide(ctx, "act", {}).decision == ALLOW
     b.charge(scope, 6)
     # a second one would be 12 > 10 -> blocked
     assert eng.decide(ctx, "act", {}).decision == BLOCK
+
+
+def test_agent_written_cost_is_ignored():
+    """Regression: the agent controls its arguments. A `_cost` it writes there
+    (0, negative, NaN, a string) must not replace the tool's declared cost, or an
+    agent can call a metered tool forever. Found reproducing METR's Dec 2026
+    incident note, where an agent went around its harness's call budget."""
+    from ubag_core import ToolRule, CircuitBreaker
+    for fake in (0, -100, 0.0001, "0", float("nan")):
+        reg = Registry(default_allow=True)
+        reg.register("helper", ToolRule(cost=1.0))
+        b = SpendBudget(allowance=5, review_fraction=1.0)
+        eng = GatewayEngine(reg, budget=b,
+                            breaker=CircuitBreaker(soft_budget=1e9, hard_budget=1e9))
+        ctx = legacy_context("a"); scope = coerce_context(ctx).breaker_key
+        b.charge(scope, 5)                                   # allowance spent
+        d = eng.decide(ctx, "helper", {"prompt": "x", "_cost": fake})
+        assert d.decision == BLOCK, (fake, d.reason)
+        assert "allowance" in d.reason

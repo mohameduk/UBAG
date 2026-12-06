@@ -201,7 +201,12 @@ class GatewayEngine:
                arguments: Optional[dict] = None, *,
                reason: str = "", grant: Optional[str] = None,
                claims: Optional[list[Claim]] = None, now=None,
-               correlation_id: str = "", plan_id: str = "", step_id: str = "") -> PolicyDecision:
+               correlation_id: str = "", plan_id: str = "", step_id: str = "",
+               metered_cost: Optional[float] = None) -> PolicyDecision:
+        """`metered_cost` is the integration's own measure of this action's spend
+        (tokens, compute, API fees). It is a trusted keyword set by the surface,
+        never read from `arguments`: the arguments come from the agent, and an
+        agent that could state its own cost could spend without limit."""
         context = coerce_context(identity)
         args_valid = arguments is None or isinstance(arguments, dict)
         args = arguments if isinstance(arguments, dict) else {}
@@ -324,13 +329,15 @@ class GatewayEngine:
             d = merge(d, PolicyDecision(REVIEW, f"circuit breaker: {b['reason']}", signature=sig))
 
         # 5b. Spend budget - the operator delegates an allowance and it is enforced
-        # here, not by the prompt. This action's cost is the explicit `_cost`
-        # argument when the caller meters real token/compute/API spend, otherwise
-        # the tool's declared unit cost. PROJECTED only (charge=False): a proposal
+        # here, not by the prompt. This action's cost is `metered_cost` when the
+        # surface meters real token/compute/API spend, otherwise the tool's declared
+        # unit cost. Never an argument: a `_cost` the agent writes into its own
+        # arguments is ignored, so it cannot zero its spend. PROJECTED only
+        # (charge=False): a proposal
         # the gate refuses or holds must not draw down the allowance, so the surface
         # calls budget.charge() after a real execution, exactly like the breaker.
         if self.budget is not None:
-            spend = _coerce_float(args.get("_cost"))
+            spend = _coerce_float(metered_cost)
             if spend is None:
                 spend = rule.cost if rule else 0.0
             bud = self.budget.check(context.breaker_key, spend, charge=False)

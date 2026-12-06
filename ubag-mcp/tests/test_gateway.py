@@ -627,3 +627,20 @@ if __name__ == "__main__":
         print(f"  ok  {fn.__name__}")
         passed += 1
     print(f"\n{passed}/{len(fns)} passed")
+
+
+def test_agent_cannot_zero_its_spend_through_the_gateway():
+    """Regression: `_cost` in proposed arguments was read as the metered cost, so
+    an agent passing `_cost: 0` called a budgeted tool without limit. Only the
+    tool's declared cost (or the gateway's own metering) counts now."""
+    from ubag_core import SpendBudget, CircuitBreaker
+    calls = []
+    gw = Gateway(context_provider=lambda: _CONTEXT,
+                 budget=SpendBudget(3, review_fraction=1.0),
+                 breaker=CircuitBreaker(soft_budget=1e9, hard_budget=1e9))
+    gw.register(Tool("helper", lambda p: calls.append(p) or "ok", credential="K",
+                     rule=ToolRule(cost=1.0)))
+    out = [gw.propose("helper", {"prompt": "x", "_cost": 0}) for _ in range(6)]
+    assert [o["executed"] for o in out] == [True, True, True, False, False, False]
+    assert all("allowance" in o["reason"] for o in out[3:])
+    assert len(calls) == 3

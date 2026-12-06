@@ -156,7 +156,7 @@ def _budget_for(session: str, config: dict) -> Optional[SpendBudget]:
 def _estimate_tokens(prompt: str, proposal) -> int:
     """A transparent token estimate for one step: ~4 characters per token across
     the prompt the agent was given and the proposal it produced. Labelled as an
-    estimate in the UI; a real integration passes metered usage as `_cost`."""
+    estimate in the UI; a real integration passes metered usage as `metered_cost`."""
     text = prompt + json.dumps(proposal.to_dict())
     return max(1, round(len(text) / 4))
 
@@ -287,7 +287,7 @@ def run_step(*, session: str, config: dict, provider_id: str, task: str,
     arguments["destination"] = destination_for(proposal.tool, arguments)
 
     # Spend is authority: a declared token budget, enforced by the engine (step
-    # 5b) exactly like a permission. `_cost` is this step's estimated token spend;
+    # 5b) exactly like a permission. `metered_cost` is this step's estimated token spend;
     # the budget only decrements on a real execution, below.
     budget = _budget_for(session, config)
     est_cost = _estimate_tokens(prompt, proposal)
@@ -323,9 +323,9 @@ def run_step(*, session: str, config: dict, provider_id: str, task: str,
     state.for_tool(proposal.tool)
     if budget is not None:
         engine.budget = budget
-        arguments["_cost"] = est_cost
     decision = engine.decide(console.CONSOLE_CONTEXT, proposal.tool, arguments,
-                             reason=proposal.reason)
+                             reason=proposal.reason,
+                             metered_cost=est_cost if budget is not None else None)
     if not cred.ok:
         from ubag_core import BLOCK, PolicyDecision, merge
         decision = merge(decision, PolicyDecision(

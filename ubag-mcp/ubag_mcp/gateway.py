@@ -262,20 +262,17 @@ class Gateway:
         return consumed
 
     def _charge_execution(self, tool_name: str, context: SecurityContext, now=None,
-                          args: Optional[dict] = None) -> None:
+                          spend: Optional[float] = None) -> None:
         rule = self.registry.tools.get(tool_name)
         self.engine.breaker.charge(context.breaker_key, rule.cost if rule else 0.0,
                                    now=now)
         # Spend is authority: draw the real cost against the declared allowance,
-        # matching what step 5b projected (the explicit `_cost` the caller metered,
-        # else the tool's unit cost). Only after a real execution, so a refused or
-        # held proposal never spends the budget.
+        # matching what step 5b projected (the cost the gateway itself metered,
+        # else the tool's unit cost; never a value from the agent's arguments).
+        # Only after a real execution, so a refused or held proposal never spends.
         if self.engine.budget is not None:
-            try:
-                spend = float((args or {}).get("_cost"))
-            except (TypeError, ValueError):
-                spend = None
-            if spend is None or spend != spend:      # missing or NaN
+            spend = _coerce_cost(spend)
+            if spend is None:
                 spend = rule.cost if rule else 0.0
             self.engine.budget.charge(context.breaker_key, spend)
 
@@ -347,7 +344,7 @@ class Gateway:
                 executed = True
                 execution_status = "EXECUTED"
                 self._remember_execution(correlation_id, context, tool_name)
-                self._charge_execution(tool_name, context, now=now, args=args)
+                self._charge_execution(tool_name, context, now=now)
                 self._record_exec(context, tool_name, "EXECUTED", "propose executed",
                                   d.signature, correlation_id, executed=True)
             except GatewaySecurityError as e:
@@ -460,7 +457,8 @@ class Gateway:
         if refusal is not None:
             return {**base, **refusal}
         d = self.engine.decide(context, tool_name, args, reason=reason, now=now,
-                               correlation_id=correlation_id)
+                               correlation_id=correlation_id,
+                               metered_cost=route.projected_cost)
         out = {**base, "decision": d.decision, "reason": d.reason, "flags": d.flags,
                "signature": d.signature, "execution_status": "NOT_ATTEMPTED"}
         if d.decision != ALLOW:
@@ -503,7 +501,7 @@ class Gateway:
                            cost=(metered / units) if (metered is not None and units)
                            else None)
         self._remember_execution(correlation_id, context, tool_name)
-        self._charge_execution(tool_name, context, now=now, args={"_cost": spent})
+        self._charge_execution(tool_name, context, now=now, spend=spent)
         self._record_exec(context, tool_name, "EXECUTED",
                           f"delegated to {route.chosen}; cost {spent:.4g}; "
                           f"{elapsed_ms:.0f}ms", d.signature, correlation_id,
@@ -687,7 +685,7 @@ class Gateway:
                 executed += 1
                 executed_steps.append(a.step)
                 self._remember_execution(f"{session}:{a.step}", context, tool_name)
-                self._charge_execution(tool_name, context, now=now, args=a.arguments)
+                self._charge_execution(tool_name, context, now=now)
                 self._record_exec(context, tool_name, "EXECUTED",
                                   f"plan step {a.step} executed",
                                   correlation_id=f"{session}:{a.step}",
